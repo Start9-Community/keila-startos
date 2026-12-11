@@ -1,15 +1,20 @@
 import { storeJson } from '../fileModels/store.json'
 import { i18n } from '../i18n'
 import { sdk } from '../sdk'
-import { filesFolder, folderLocation, withFileStorage } from '../utils'
+import {
+  filesFolder,
+  folderReadyMessage,
+  withFileStorage,
+  withSharedFileStorage,
+} from '../utils'
 
 const { InputSpec, Value, Variants } = sdk
 
 export const inputSpec = InputSpec.of({
   service: Value.union({
-    name: i18n('File service'),
+    name: i18n('Storage location'),
     description: i18n(
-      "Where Keila keeps its ${folder} folder for contact imports and exports. NextExplorer is recommended: its ${folder} location also shows up in Nextcloud through Nextcloud's External Storage action.",
+      "Where Keila keeps its ${folder} folder for contact imports and exports. NextExplorer is recommended: its ${folder} location also shows up in Nextcloud through Nextcloud's External Storage action. A shared volume needs no other service: it can be a folder on the server, an attached drive or a network share.",
       { folder: filesFolder },
     ),
     default: 'nextexplorer',
@@ -39,8 +44,40 @@ export const inputSpec = InputSpec.of({
           }),
         }),
       },
+      shared: {
+        name: i18n('Shared volume'),
+        spec: InputSpec.of({
+          volume: Value.dynamicSelect(async ({ effects }) => {
+            const grants = await sdk.getSharedVolumes(effects).once()
+            const writable = grants.find((grant) => !grant.readonly)
+            return {
+              name: i18n('Volume'),
+              description: i18n(
+                'A shared volume granted to Keila with Read/write access. Keila keeps its ${folder} folder inside it.',
+                { folder: filesFolder },
+              ),
+              default: writable?.id ?? null,
+              values: Object.fromEntries(
+                grants.map(({ id, name }) => [id, name]),
+              ),
+              disabled: writable
+                ? grants.filter((grant) => grant.readonly).map(({ id }) => id)
+                : i18n(
+                    "No shared volume is granted to Keila with Read/write access. Grant one on Keila's Shared Volumes page in StartOS, then run this action again.",
+                  ),
+            }
+          }),
+        }),
+      },
     }),
   }),
+})
+
+const ready = (location: string) => ({
+  version: '1' as const,
+  title: i18n('File Storage Ready'),
+  message: folderReadyMessage(location),
+  result: null,
 })
 
 export const fileStorage = sdk.Action.withInput(
@@ -49,7 +86,7 @@ export const fileStorage = sdk.Action.withInput(
   async () => ({
     name: i18n('File Storage'),
     description: i18n(
-      'Choose the file service (NextExplorer, FileBrowser Quantum or Nextcloud) that holds the ${folder} folder used by Import Contacts and Export Contacts. Keila reads and writes only inside that folder.',
+      'Choose where the ${folder} folder used by Import Contacts and Export Contacts lives: in NextExplorer, FileBrowser Quantum or Nextcloud, or in a shared volume. Keila reads and writes only inside that folder.',
       { folder: filesFolder },
     ),
     warning: null,
@@ -62,6 +99,14 @@ export const fileStorage = sdk.Action.withInput(
 
   async () => {
     const fs = await storeJson.read((s) => s.fileStorage).once()
+    if (fs?.service === 'shared') {
+      return {
+        service: {
+          selection: 'shared' as const,
+          value: { volume: fs.sharedVolumeId ?? undefined },
+        },
+      }
+    }
     if (fs?.service === 'nextcloud') {
       return {
         service: {
@@ -79,41 +124,42 @@ export const fileStorage = sdk.Action.withInput(
   },
 
   async ({ effects, input }) => {
-    const { selection } = input.service
-    await storeJson.merge(effects, {
-      fileStorage: {
-        service: selection,
-        nextcloudUser:
-          input.service.selection === 'nextcloud'
-            ? input.service.value.user
-            : null,
-      },
-    })
+    const { selection, value } = input.service
+    const storage = {
+      service: selection,
+      nextcloudUser: selection === 'nextcloud' ? value.user : null,
+      sharedVolumeId: selection === 'shared' ? value.volume : null,
+      sharedVolumeName: null,
+    }
+    const setup = 'file-storage-setup'
+    if (selection === 'shared') {
+      // Failed shared-volume setup leaves the previous selection unchanged.
+      const { location, volumeName } = await withSharedFileStorage(
+        effects,
+        storage,
+        setup,
+        async (_sub, folder) => folder,
+      )
+      await storeJson.merge(effects, {
+        fileStorage: { ...storage, sharedVolumeName: volumeName },
+      })
+      return ready(location)
+    }
 
-    // Create the folder now (or repair its owner) so the File Storage health
-    // check and the first import see it. A service that is not installed yet
-    // is left to StartOS's dependency prompt; run this action again after.
-    const store = await storeJson.read().once()
+    // StartOS prompts to install the dependency only after it is selected.
+    await storeJson.merge(effects, { fileStorage: storage })
     if (
-      !store ||
       selection === 'none' ||
       !(await sdk.getInstalledPackages(effects)).includes(selection)
     ) {
       return null
     }
-    await withFileStorage(
+    const location = await withFileStorage(
       effects,
-      store,
-      'file-storage-setup',
-      async () => null,
+      storage,
+      setup,
+      async (_sub, folder) => folder.location,
     )
-    return {
-      version: '1',
-      title: i18n('File Storage Ready'),
-      message: i18n('Imports and exports use ${location}', {
-        location: folderLocation(store),
-      }),
-      result: null,
-    }
+    return ready(location)
   },
 )
