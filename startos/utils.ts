@@ -94,7 +94,9 @@ export const evalScript = (script: string): [string, ...string[]] => [
 type PackageService = Exclude<FileService, 'none' | 'shared'>
 type FileStorage = Store['fileStorage']
 type SharedSelection = Pick<FileStorage, 'sharedVolumeId' | 'sharedVolumeName'>
-type TempContainer = Parameters<Parameters<typeof sdk.SubContainer.withTemp>[4]>[0]
+type TempContainer = Parameters<
+  Parameters<typeof sdk.SubContainer.withTemp>[4]
+>[0]
 
 type ContactsFolder = {
   path: string
@@ -207,7 +209,10 @@ async function mountSharedFiles(
     target,
   ])
   const flags = stdout.trim().split(',')
-  if (!flags.includes('nosymfollow') || !flags.includes(readonly ? 'ro' : 'rw')) {
+  if (
+    !flags.includes('nosymfollow') ||
+    !flags.includes(readonly ? 'ro' : 'rw')
+  ) {
     throw new Error(`Unexpected shared volume mount flags at ${target}`)
   }
   return true
@@ -543,7 +548,8 @@ async function checkSharedVolume(
       )
       const state = stdout.toString().trim()
       if (state === 'missing') return missingFolderFailure(location, grant.name)
-      if (state !== 'directory') return invalidFolderFailure(location, grant.name)
+      if (state !== 'directory')
+        return invalidFolderFailure(location, grant.name)
       return { result: 'success', message: folderReadyMessage(location) }
     },
   )
